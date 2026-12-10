@@ -10,6 +10,10 @@ public enum BarcodeScanOutcome
     None,
     Found,
     NotFound,
+
+    /// <summary>The scan is one of the "looking for a particular bag"
+    /// barcodes; takes priority over Found/NotFound.</summary>
+    LookingFor,
 }
 
 /// <summary>
@@ -26,8 +30,10 @@ public sealed class BarcodeCheckViewModel : ObservableObject
     private const int MaxDisplayedScanLength = 40;
 
     private readonly BarcodeMatcher _matcher = new();
+    private readonly BarcodeLookingFor _lookingFor = new();
     private readonly IBarcodeSoundPlayer _sounds;
 
+    private string _lookingForText = "";
     private int _loadGeneration;
     private string _fileName = "";
     private int _loadedCount;
@@ -63,9 +69,30 @@ public sealed class BarcodeCheckViewModel : ObservableObject
             if (SetProperty(ref _hasList, value))
             {
                 OnPropertyChanged(nameof(LoadedSummary));
+                OnPropertyChanged(nameof(CanScan));
             }
         }
     }
+
+    /// <summary>The "Looking for a particular bag?" field: barcodes
+    /// separated by commas. Held in memory only; wiped by Clear().</summary>
+    public string LookingForText
+    {
+        get => _lookingForText;
+        set
+        {
+            var text = value ?? "";
+            if (SetProperty(ref _lookingForText, text))
+            {
+                _lookingFor.Set(text);
+                OnPropertyChanged(nameof(CanScan));
+            }
+        }
+    }
+
+    /// <summary>True when scans can be checked: a list is loaded, or at
+    /// least one "looking for" barcode is entered (that needs no file).</summary>
+    public bool CanScan => _hasList || !_lookingFor.IsEmpty;
 
     /// <summary>A plain-language problem or warning for the pharmacist
     /// (bad file, nothing found, skipped scientific-notation cells).</summary>
@@ -95,11 +122,12 @@ public sealed class BarcodeCheckViewModel : ObservableObject
         }
     }
 
-    /// <summary>"FOUND" / "NOT FOUND" / empty.</summary>
+    /// <summary>"FOUND" / "NOT FOUND" / "Found the bag you're looking for" / empty.</summary>
     public string ResultTitle => _lastOutcome switch
     {
         BarcodeScanOutcome.Found => "FOUND",
         BarcodeScanOutcome.NotFound => "NOT FOUND",
+        BarcodeScanOutcome.LookingFor => "Found the bag you're looking for",
         _ => "",
     };
 
@@ -175,33 +203,61 @@ public sealed class BarcodeCheckViewModel : ObservableObject
     public BarcodeScanOutcome Scan(string? scanned)
     {
         var text = scanned?.Trim() ?? "";
-        if (text.Length == 0 || !_hasList)
+        if (text.Length == 0 || !CanScan)
         {
             return BarcodeScanOutcome.None;
         }
 
-        var found = _matcher.Contains(text);
-        LastScanned = text.Length > MaxDisplayedScanLength ? text[..MaxDisplayedScanLength] + "…" : text;
-        LastOutcome = found ? BarcodeScanOutcome.Found : BarcodeScanOutcome.NotFound;
+        var shown = text.Length > MaxDisplayedScanLength ? text[..MaxDisplayedScanLength] + "…" : text;
 
-        if (found)
+        // A "looking for" barcode wins over the normal result, with or
+        // without a list loaded.
+        if (_lookingFor.Contains(text))
         {
-            _sounds.PlayFound();
+            LastScanned = shown;
+            LastOutcome = BarcodeScanOutcome.LookingFor;
+            PlaySound(_sounds.PlayLookingForBag);
+            return _lastOutcome;
         }
-        else
+
+        if (!_hasList)
         {
-            _sounds.PlayNotFound();
+            // Only "looking for" barcodes are set and this is not one of
+            // them: nothing to report, and no stale highlight left up.
+            LastScanned = "";
+            LastOutcome = BarcodeScanOutcome.None;
+            return BarcodeScanOutcome.None;
         }
+
+        var found = _matcher.Contains(text);
+        LastScanned = shown;
+        LastOutcome = found ? BarcodeScanOutcome.Found : BarcodeScanOutcome.NotFound;
+        PlaySound(found ? _sounds.PlayFound : _sounds.PlayNotFound);
 
         return _lastOutcome;
     }
 
-    /// <summary>Forgets everything: list, file name, message, last result.
-    /// Called when the window closes, so it is always blank on reopen.</summary>
+    /// <summary>Forgets everything: list, file name, message, last result,
+    /// and the "looking for" barcodes. Called when the window closes, so it
+    /// is always blank on reopen.</summary>
     public void Clear()
     {
         _loadGeneration++;
         ClearList();
+        LookingForText = "";
+    }
+
+    /// <summary>Sound trouble must never stop a scan from being reported.</summary>
+    private static void PlaySound(Action play)
+    {
+        try
+        {
+            play();
+        }
+        catch
+        {
+            // Silent by design; the on-screen result still shows.
+        }
     }
 
     private void ClearList()

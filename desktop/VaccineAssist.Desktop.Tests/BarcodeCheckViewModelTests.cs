@@ -11,6 +11,7 @@ public class BarcodeCheckViewModelTests
         public List<string> Played { get; } = new();
         public void PlayFound() => Played.Add("found");
         public void PlayNotFound() => Played.Add("notfound");
+        public void PlayLookingForBag() => Played.Add("lookingfor");
     }
 
     private static string WriteTempCsv(string content)

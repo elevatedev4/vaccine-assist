@@ -11,6 +11,11 @@ public interface IBarcodeSoundPlayer
 
     /// <summary>Short, low error buzz. Must return immediately.</summary>
     void PlayNotFound();
+
+    /// <summary>The "found the bag you're looking for" sound: the error
+    /// buzz three times back to back (about 3x as long). Must return
+    /// immediately.</summary>
+    void PlayLookingForBag();
 }
 
 /// <summary>Builds the two feedback sounds as tiny in-memory WAV files (no
@@ -26,6 +31,19 @@ public static class BarcodeToneWav
     /// <summary>One low square-wave buzz, about 0.28 s.</summary>
     public static byte[] BuildError() =>
         Build(new[] { (160.0, 0.28, true) }, amplitude: 0.45);
+
+    /// <summary>The error buzz three times in a row with a short gap
+    /// between, about 0.92 s (a bit over 3x the not-found sound). One WAV,
+    /// because starting a second SoundPlayer sound stops the first.</summary>
+    public static byte[] BuildLookingFor() =>
+        Build(
+            new[]
+            {
+                (160.0, 0.28, true), (0.0, 0.04, false),
+                (160.0, 0.28, true), (0.0, 0.04, false),
+                (160.0, 0.28, true),
+            },
+            amplitude: 0.45);
 
     internal static byte[] Build(IReadOnlyList<(double Frequency, double Seconds, bool Square)> notes, double amplitude)
     {

@@ -86,6 +86,26 @@ public partial class BarcodeCheckWindow : Window
         }
     }
 
+    private void LookingForBox_OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        // Enter or Tab finishes the entry and hands the cursor back to the
+        // scan box, so scanner input keeps going there.
+        if (e.Key != Key.Return && e.Key != Key.Tab)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        try
+        {
+            FocusScanBox();
+        }
+        catch (Exception ex)
+        {
+            AppFileLog.Log($"[BarcodeCheck] looking-for focus failed: {ex.GetType().Name}");
+        }
+    }
+
     private void CloseButton_OnClick(object sender, RoutedEventArgs e) => Close();
 
     private void FocusScanBox()

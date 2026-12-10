@@ -15,16 +15,20 @@ public sealed class BarcodeSoundPlayer : IBarcodeSoundPlayer, IDisposable
 {
     private readonly SoundPlayer? _happy;
     private readonly SoundPlayer? _error;
+    private readonly SoundPlayer? _lookingFor;
 
     public BarcodeSoundPlayer()
     {
         _happy = TryCreate(BarcodeToneWav.BuildHappy());
         _error = TryCreate(BarcodeToneWav.BuildError());
+        _lookingFor = TryCreate(BarcodeToneWav.BuildLookingFor());
     }
 
     public void PlayFound() => TryPlay(_happy);
 
     public void PlayNotFound() => TryPlay(_error);
+
+    public void PlayLookingForBag() => TryPlay(_lookingFor);
 
     public void Dispose()
     {
@@ -32,6 +36,7 @@ public sealed class BarcodeSoundPlayer : IBarcodeSoundPlayer, IDisposable
         {
             _happy?.Stop();
             _error?.Stop();
+            _lookingFor?.Stop();
         }
         catch
         {
@@ -40,6 +45,7 @@ public sealed class BarcodeSoundPlayer : IBarcodeSoundPlayer, IDisposable
 
         _happy?.Dispose();
         _error?.Dispose();
+        _lookingFor?.Dispose();
     }
 
     private static SoundPlayer? TryCreate(byte[] wav)
