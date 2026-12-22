@@ -248,6 +248,11 @@ public sealed class FaxRunOrchestrator
         else
         {
             entry.Error = result.ErrorMessage;
+            // This attempt never reached the vendor, so a FaxId carried over
+            // from an earlier destination failure would make a later
+            // re-upload to this number read as "failed at the destination"
+            // and stay failed instead of being retried.
+            entry.FaxId = null;
         }
 
         _ledger.Save(entries);

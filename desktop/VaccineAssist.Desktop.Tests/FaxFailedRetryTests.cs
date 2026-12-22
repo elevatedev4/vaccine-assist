@@ -438,6 +438,27 @@ public class FaxFailedRetryTests : IDisposable
         Assert.Contains("provider said no", result.Message);
     }
 
+    [Fact]
+    public async Task EditThatFailsAtQueueTimeDropsTheOldFaxIdSoReuploadRetries()
+    {
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings());
+        var id = MarkDeliveryFailed(ledger, "5555550200"); // has a vendor fax id
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "vendor 503"));
+
+        var edit = await orchestrator.EditNumberAndRetryAsync(id, "5555550300", "u", MakeSettings());
+        Assert.False(edit.Sent);
+        Assert.True(string.IsNullOrEmpty(ledger.Load().Single(e => e.Id == id).FaxId));
+
+        // Re-uploading to the edited number is a queue failure, not a
+        // destination failure: it is retried rather than staying failed.
+        var summary = await orchestrator.RunAsync(WriteReport("r2.csv", "5555550300"), MakeSettings());
+
+        Assert.Equal(3, faxClient.QueuedRequests.Count);
+        Assert.Equal("5555550300", faxClient.QueuedRequests[2].ToFaxNumber);
+        Assert.Equal(0, summary!.FailedSameNumber);
+    }
+
     // ---- Planner matching ------------------------------------------------
 
     private static PatientFaxGroup Group(string fax, string vaccine = "Flu", string date = "2026-09-01", string prescriber = "Dr. Synthetic") =>
