@@ -199,11 +199,12 @@ public sealed class FaxRunOrchestrator
     /// report's own column was the only source at import time, so the
     /// number is captured on the ledger entry itself rather than
     /// re-resolved here).</summary>
-    public async Task<bool> RetryFailedAsync(string ledgerEntryId, FaxSettings settings, CancellationToken ct = default)
+    private async Task<bool> RetryFailedCoreAsync(string ledgerEntryId, FaxSettings settings, CancellationToken ct)
     {
         var entries = _ledger.Load();
         var entry = entries.FirstOrDefault(e => e.Id == ledgerEntryId);
         if (entry is null || entry.Status != FaxLedgerStatus.Failed) return false;
+        var neverReachedVendor = string.IsNullOrEmpty(entry.FaxId);
         // Still being re-checked: Notifyre's list lags, the original fax may
         // have gone out — queuing again could double-send it.
         if (entry.NotFoundFailure) return false;
@@ -250,7 +251,35 @@ public sealed class FaxRunOrchestrator
         }
 
         _ledger.Save(entries);
+
+        // A fax that had never been recorded as sent (it failed at queue
+        // time, so RunCore skipped it) now counts: re-uploading the same
+        // report must warn about it as a duplicate instead of silently
+        // sending the document again. Same non-patient (date, vaccine,
+        // count) data the run itself records.
+        if (result.Success && neverReachedVendor && entry.RecordKeys.Count > 0)
+        {
+            _fileLedger.RecordRun(DateTime.UtcNow, FaxFailedRetryPlanner.ToSentEntries(entry.RecordKeys));
+        }
+
         return result.Success;
+    }
+
+    /// <summary>Re-sends a failed fax to its current number. Takes the run
+    /// lock (waits for a run or poll in progress) because the run and the
+    /// receipt poller load and save the WHOLE ledger — a stale save from
+    /// them could otherwise revert this entry to Failed.</summary>
+    public async Task<bool> RetryFailedAsync(string ledgerEntryId, FaxSettings settings, CancellationToken ct = default)
+    {
+        await _runLock.WaitAsync(ct);
+        try
+        {
+            return await RetryFailedCoreAsync(ledgerEntryId, settings, ct);
+        }
+        finally
+        {
+            _runLock.Release();
+        }
     }
 
     /// <summary>Edit a FAILED fax's number and resend it to the new number
@@ -265,24 +294,37 @@ public sealed class FaxRunOrchestrator
     public async Task<FaxEditRetryResult> EditNumberAndRetryAsync(
         string ledgerEntryId, string? newNumberRaw, string editedBy, FaxSettings settings, CancellationToken ct = default)
     {
-        var entries = _ledger.Load();
-        var entry = entries.FirstOrDefault(e => e.Id == ledgerEntryId);
-        var edit = FaxNumberEditor.TryEdit(entry, newNumberRaw, editedBy, DateTime.UtcNow);
-
-        switch (edit.Status)
+        // Under the run lock for the whole edit + resend (see RetryFailedAsync).
+        await _runLock.WaitAsync(ct);
+        try
         {
-            case FaxNumberEditStatus.NotEditable:
-                return new FaxEditRetryResult(false, edit.Status, "This fax can't be edited right now.");
-            case FaxNumberEditStatus.InvalidNumber:
-                return new FaxEditRetryResult(false, edit.Status, "Enter a valid 10-digit fax number.");
-            case FaxNumberEditStatus.Edited:
-                _ledger.Save(entries);
-                AppFileLog.Log($"[FaxRunOrchestrator] {entry!.PatientInitials} fax number edited to ({entry.FaxNumberLast4}) by {editedBy}.");
-                break;
-        }
+            var entries = _ledger.Load();
+            var entry = entries.FirstOrDefault(e => e.Id == ledgerEntryId);
+            var edit = FaxNumberEditor.TryEdit(entry, newNumberRaw, editedBy, DateTime.UtcNow);
 
-        var sent = await RetryFailedAsync(ledgerEntryId, settings, ct);
-        return new FaxEditRetryResult(sent, edit.Status, sent ? null : "The fax didn't send — see the error on the row.");
+            switch (edit.Status)
+            {
+                case FaxNumberEditStatus.NotEditable:
+                    return new FaxEditRetryResult(false, edit.Status, "This fax can't be edited right now.");
+                case FaxNumberEditStatus.InvalidNumber:
+                    return new FaxEditRetryResult(false, edit.Status, "Enter a valid 10-digit fax number.");
+                case FaxNumberEditStatus.Edited:
+                    _ledger.Save(entries);
+                    AppFileLog.Log($"[FaxRunOrchestrator] {entry!.PatientInitials} fax number edited to ({entry.FaxNumberLast4}) by {editedBy}.");
+                    break;
+            }
+
+            var sent = await RetryFailedCoreAsync(ledgerEntryId, settings, ct);
+            if (sent) return new FaxEditRetryResult(true, edit.Status, null);
+
+            var error = _ledger.Load().FirstOrDefault(e => e.Id == ledgerEntryId)?.Error;
+            return new FaxEditRetryResult(false, edit.Status,
+                string.IsNullOrWhiteSpace(error) ? "The fax didn't send." : $"The fax didn't send: {error}");
+        }
+        finally
+        {
+            _runLock.Release();
+        }
     }
 
     private async Task<FaxRunSummary> RunCoreAsync(
@@ -453,7 +495,9 @@ public sealed class FaxRunOrchestrator
                 FaxNumberLast4 = FaxNumberNormalizer.Last4(resolvedFax),
                 QueuedAtUtc = DateTime.UtcNow,
                 Status = FaxLedgerStatus.Queued,
-                RecordKeys = group.Records.Select(FaxFailedRetryPlanner.KeyFor).Distinct().ToList(),
+                // One key per row (not distinct): the count per (date,
+                // vaccine) is what a later edit/retry records as sent.
+                RecordKeys = group.Records.Select(FaxFailedRetryPlanner.KeyFor).ToList(),
             };
             thisRunEntryIds.Add(entry.Id);
 

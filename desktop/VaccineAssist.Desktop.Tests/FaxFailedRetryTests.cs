@@ -72,8 +72,34 @@ public class FaxFailedRetryTests : IDisposable
         FaxNumberLast4 = FaxNumberNormalizer.Last4(number),
         Status = FaxLedgerStatus.Failed,
         Error = "synthetic failure",
+        // A vendor fax id means the vendor took the fax and it failed at
+        // the destination (busy / no answer); no id = queue failure.
+        FaxId = "synthetic-fax-id",
         RecordKeys = recordKeys.ToList(),
     };
+
+    /// <summary>Simulates the receipt poller reporting a destination
+    /// failure for the (single) in-process ledger entry that has this
+    /// fax number — the entry keeps its vendor fax id.</summary>
+    private static string MarkDeliveryFailed(FaxLedger ledger, string number)
+    {
+        var entries = ledger.Load();
+        var entry = entries.Single(e => e.FaxNumber == number && string.IsNullOrEmpty(e.SupersededByEntryId));
+        Assert.False(string.IsNullOrEmpty(entry.FaxId));
+        entry.Status = FaxLedgerStatus.Failed;
+        entry.Error = "busy (synthetic)";
+        ledger.Save(entries);
+        return entry.Id;
+    }
+
+    private string WriteReportFor(string fileName, string prescriberName, string prescriberFax)
+    {
+        var path = Path.Combine(_inputDir, fileName);
+        File.WriteAllText(path,
+            "Patient Full Name Last then First,Patient Date of Birth,Dispensed Item Name,Immunization Administered On,Primary Care Prescriber,Primary Care Prescriber Fax\n" +
+            $"\"Other, Someone\",1975-05-05,Flu,2026-09-02,{prescriberName},{prescriberFax}\n");
+        return path;
+    }
 
     // ---- Criterion 1: edit the number on a failed fax -------------------
 
@@ -183,8 +209,8 @@ public class FaxFailedRetryTests : IDisposable
     public async Task ReuploadWithAChangedNumberResendsTheFailedFaxAndSupersedesTheOldEntry()
     {
         var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
-        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "wrong number"));
         await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings());
+        MarkDeliveryFailed(ledger, "5555550200"); // vendor took it, failed at the destination
 
         var summary = await orchestrator.RunAsync(WriteReport("r2.csv", "5555550300"), MakeSettings());
 
@@ -203,8 +229,8 @@ public class FaxFailedRetryTests : IDisposable
     public async Task ReuploadWithTheSameNumberDoesNotResendAndStaysFailed()
     {
         var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
-        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "no answer"));
         await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings());
+        MarkDeliveryFailed(ledger, "5555550200"); // no answer at the destination
 
         var summary = await orchestrator.RunAsync(WriteReport("r2.csv", "(555) 555-0200"), MakeSettings());
 
@@ -224,11 +250,10 @@ public class FaxFailedRetryTests : IDisposable
         // 0200 failed; edited to 0300 (also failed); a re-upload that still
         // says 0200 must not retry a number already tried.
         var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
-        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "a"));
-        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "b"));
         await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings());
-        var id = Assert.Single(ledger.Load()).Id;
+        var id = MarkDeliveryFailed(ledger, "5555550200");
         await orchestrator.EditNumberAndRetryAsync(id, "5555550300", "u", MakeSettings());
+        MarkDeliveryFailed(ledger, "5555550300");
         Assert.Equal(2, faxClient.QueuedRequests.Count);
 
         var summary = await orchestrator.RunAsync(WriteReport("r2.csv", "5555550200"), MakeSettings());
@@ -248,6 +273,169 @@ public class FaxFailedRetryTests : IDisposable
 
         Assert.Single(faxClient.QueuedRequests);
         Assert.Equal(0, summary!.FailedSameNumber);
+    }
+
+    [Fact]
+    public async Task VendorQueueFailureWithTheSameNumberIsRetriedOnReimport()
+    {
+        // Existing behaviour that must stay: the fax never reached the
+        // vendor/destination (queue failure, no vendor fax id) so
+        // re-importing the same report retries it, same number.
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "vendor 503"));
+        await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings());
+
+        var summary = await orchestrator.RunAsync(WriteReport("r2.csv", "5555550200"), MakeSettings());
+
+        Assert.Equal(2, faxClient.QueuedRequests.Count);
+        Assert.Equal("5555550200", faxClient.QueuedRequests[1].ToFaxNumber);
+        Assert.Equal(0, summary!.FailedSameNumber);
+        Assert.Equal(2, ledger.Load().Count);
+    }
+
+    [Fact]
+    public async Task DestinationFailureWithTheSameNumberIsNotRetriedButAQueueFailureIs()
+    {
+        // Both kinds side by side, two different groups in one report.
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        await orchestrator.RunAsync(WriteReport("a1.csv", "5555550200"), MakeSettings());   // group 1: reaches vendor
+        MarkDeliveryFailed(ledger, "5555550200");
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "vendor 503"));
+        await orchestrator.RunAsync(WriteReportFor("b1.csv", "Dr. Other", "5555550400"), MakeSettings()); // group 2: queue failure
+        Assert.Equal(2, faxClient.QueuedRequests.Count);
+
+        var both = Path.Combine(_inputDir, "both.csv");
+        File.WriteAllText(both,
+            "Patient Full Name Last then First,Patient Date of Birth,Dispensed Item Name,Immunization Administered On,Primary Care Prescriber,Primary Care Prescriber Fax\n" +
+            "\"Patient, Test\",1980-01-15,Flu,2026-09-01,Dr. Synthetic,5555550200\n" +
+            "\"Other, Someone\",1975-05-05,Flu,2026-09-02,Dr. Other,5555550400\n");
+        var summary = await orchestrator.RunAsync(both, MakeSettings());
+
+        Assert.Equal(1, summary!.FailedSameNumber);
+        Assert.Equal(3, faxClient.QueuedRequests.Count);
+        Assert.Equal("5555550400", faxClient.QueuedRequests[2].ToFaxNumber);
+
+        var preview = orchestrator.Preview(both, MakeSettings().ColumnMap);
+        Assert.Equal(1, preview.FailedRetryPlan.SameNumberCount);
+    }
+
+    [Fact]
+    public async Task LegacyFailedEntryWithoutRecordKeysNeverBlocksASend()
+    {
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        var legacy = FailedEntry("5555550200"); // no RecordKeys, vendor attempted
+        ledger.Save(new System.Collections.Generic.List<FaxLedgerEntry> { legacy });
+
+        var summary = await orchestrator.RunAsync(WriteReport("r.csv", "5555550200"), MakeSettings());
+
+        Assert.Single(faxClient.QueuedRequests);
+        Assert.Equal(0, summary!.FailedSameNumber);
+        Assert.False(FaxFailedRetryPlanner.Plan(
+            new[] { Group("5555550200") }, new[] { legacy }).HasMatches);
+    }
+
+    [Fact]
+    public async Task ABAGoingBackToATriedNumberDoesNotSendItAgain()
+    {
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings()); // A
+        MarkDeliveryFailed(ledger, "5555550200");
+        await orchestrator.RunAsync(WriteReport("r2.csv", "5555550300"), MakeSettings()); // B (supersedes A's entry)
+        MarkDeliveryFailed(ledger, "5555550300");
+        Assert.Equal(2, faxClient.QueuedRequests.Count);
+
+        var summary = await orchestrator.RunAsync(WriteReport("r3.csv", "5555550200"), MakeSettings()); // A again
+
+        Assert.Equal(2, faxClient.QueuedRequests.Count);
+        Assert.Equal(1, summary!.FailedSameNumber);
+        // The row points at the live (editable) entry, not the superseded one.
+        var row = Assert.Single(summary.Rows);
+        Assert.Equal("5555550300", ledger.Load().Single(e => e.Id == row.LedgerEntryId).FaxNumber);
+    }
+
+    [Fact]
+    public async Task SuccessfulEditResendIsRecordedSoReuploadWarnsAndSendOnlyNewSkipsIt()
+    {
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "vendor 503"));
+        var report = WriteReport("r1.csv", "5555550200");
+        await orchestrator.RunAsync(report, MakeSettings());
+        var id = Assert.Single(ledger.Load()).Id;
+        // A failed queue is never recorded as sent, so nothing to warn about yet.
+        Assert.Empty(orchestrator.Preview(report, MakeSettings().ColumnMap).Duplicates);
+
+        var result = await orchestrator.EditNumberAndRetryAsync(id, "5555550300", "u", MakeSettings());
+        Assert.True(result.Sent);
+
+        // Re-uploading the same report now warns (no silent second send)...
+        var preview = orchestrator.Preview(report, MakeSettings().ColumnMap);
+        Assert.Single(preview.Duplicates);
+        // ...and "send only new rows" sends nothing.
+        await orchestrator.RunAsync(report, MakeSettings(), FaxDuplicateChoice.SendOnlyNew);
+        Assert.Equal(2, faxClient.QueuedRequests.Count);
+    }
+
+    [Fact]
+    public async Task SuccessfulPlainRetryIsRecordedToo()
+    {
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "vendor 503"));
+        var report = WriteReport("r1.csv", "5555550200");
+        await orchestrator.RunAsync(report, MakeSettings());
+        var id = Assert.Single(ledger.Load()).Id;
+
+        Assert.True(await orchestrator.RetryFailedAsync(id, MakeSettings()));
+
+        Assert.Single(orchestrator.Preview(report, MakeSettings().ColumnMap).Duplicates);
+    }
+
+    [Fact]
+    public async Task EditResendWaitsForARunInProgressAndKeepsItsAuditRecord()
+    {
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "vendor 503"));
+        await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings());
+        var failedId = Assert.Single(ledger.Load()).Id;
+
+        // A second run (a different group) is held mid-queue; it has
+        // already loaded the ledger, so a lock-free edit would be lost
+        // when the run saves.
+        var hold = new TaskCompletionSource<bool>();
+        faxClient.HoldNextQueueUntil = hold;
+        var run = orchestrator.RunAsync(WriteReportFor("r2.csv", "Dr. Other", "5555550400"), MakeSettings());
+        while (faxClient.QueuedRequests.Count < 2) await Task.Delay(10);
+
+        var edit = orchestrator.EditNumberAndRetryAsync(failedId, "5555550300", "u", MakeSettings());
+        await Task.Delay(200);
+        Assert.False(edit.IsCompleted);
+        Assert.Equal(2, faxClient.QueuedRequests.Count);
+
+        hold.SetResult(true);
+        await run;
+        var editResult = await edit;
+
+        Assert.True(editResult.Sent);
+        var entries = ledger.Load();
+        Assert.Equal(2, entries.Count);
+        var edited = entries.Single(e => e.Id == failedId);
+        Assert.Equal("5555550300", edited.FaxNumber);
+        Assert.Equal(FaxLedgerStatus.InProcess, edited.Status);
+        Assert.Single(edited.NumberEdits);
+    }
+
+    [Fact]
+    public async Task FailedEditResendReportsTheProviderError()
+    {
+        var orchestrator = MakeOrchestrator(out var faxClient, out var ledger);
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "first"));
+        await orchestrator.RunAsync(WriteReport("r1.csv", "5555550200"), MakeSettings());
+        var id = Assert.Single(ledger.Load()).Id;
+        faxClient.QueueResults.Enqueue(new FaxQueueResult(false, null, "provider said no"));
+
+        var result = await orchestrator.EditNumberAndRetryAsync(id, "5555550300", "u", MakeSettings());
+
+        Assert.False(result.Sent);
+        Assert.Contains("provider said no", result.Message);
     }
 
     // ---- Planner matching ------------------------------------------------
@@ -319,7 +507,7 @@ public class FaxFailedRetryTests : IDisposable
         Assert.Equal(3, lines.Count);
         Assert.Equal("12 rows already faxed", lines[0]);
         Assert.Equal("2 failed faxes will be resent to new numbers", lines[1]);
-        Assert.Equal("1 failed fax has the same number and will stay failed", lines[2]);
+        Assert.Equal("1 failed fax has the same number and failed at the destination, so will stay failed", lines[2]);
         // No patient/prescriber/vaccine detail in the summary lines...
         Assert.DoesNotContain(lines, l => l.Contains("Flu") || l.Contains("TP") || l.Contains("Synthetic"));
         // ...it is behind the "View details" list.

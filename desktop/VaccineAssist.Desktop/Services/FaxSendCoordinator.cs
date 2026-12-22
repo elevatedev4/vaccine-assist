@@ -312,6 +312,7 @@ public sealed class FaxSendCoordinator : ObservableObject
         }
 
         bool succeeded;
+        string? failureDetail = null;
         if (string.IsNullOrWhiteSpace(row.EditFaxNumber))
         {
             succeeded = await _orchestrator.RetryFailedAsync(row.LedgerEntryId, _settings.Fax);
@@ -330,6 +331,7 @@ public sealed class FaxSendCoordinator : ObservableObject
             }
 
             succeeded = result.Sent;
+            failureDetail = result.Message;
             var saved = _ledger.Load().FirstOrDefault(e => e.Id == row.LedgerEntryId);
             if (saved is not null)
             {
@@ -346,7 +348,9 @@ public sealed class FaxSendCoordinator : ObservableObject
         }
         else
         {
-            StatusMessage = $"Retry didn't send for {row.PatientInitials} — no fax number on file, or Notifyre is still checking the original.";
+            StatusMessage = failureDetail is not null
+                ? $"Retry didn't send for {row.PatientInitials} — {failureDetail}"
+                : $"Retry didn't send for {row.PatientInitials} — no fax number on file, or Notifyre is still checking the original.";
         }
 
         OnPropertyChanged(nameof(SummaryLine));

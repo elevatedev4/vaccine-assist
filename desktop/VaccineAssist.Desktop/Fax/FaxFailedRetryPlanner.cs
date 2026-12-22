@@ -7,10 +7,16 @@ public enum FaxFailedMatchKind
     /// to the report's number).</summary>
     NewNumber,
 
-    /// <summary>A previously FAILED fax for this group already tried this
-    /// exact number — don't auto-send (it would just fail again, and it
-    /// would be a duplicate attempt); it stays failed.</summary>
+    /// <summary>A previously FAILED fax for this group was attempted by the
+    /// vendor (it has a vendor fax id) and failed at the destination (busy,
+    /// no answer, not a fax line...) to this exact number — don't
+    /// auto-send, it would just fail again; it stays failed.</summary>
     SameNumber,
+
+    /// <summary>A previously failed fax to this same number never reached
+    /// the destination (vendor/queue/network failure, no vendor fax id) —
+    /// kept as before: re-importing retries it.</summary>
+    RetryNotReached,
 }
 
 public sealed record FaxFailedMatch(
@@ -29,6 +35,7 @@ public sealed class FaxFailedRetryPlan
     public IReadOnlyList<FaxFailedMatch> Matches { get; }
 
     public int NewNumberCount => Matches.Count(m => m.Kind == FaxFailedMatchKind.NewNumber);
+    public int RetryNotReachedCount => Matches.Count(m => m.Kind == FaxFailedMatchKind.RetryNotReached);
     public int SameNumberCount => Matches.Count(m => m.Kind == FaxFailedMatchKind.SameNumber);
     public bool HasMatches => Matches.Count > 0;
 
@@ -71,6 +78,10 @@ public static class FaxFailedRetryPlanner
         var candidates = ledger.Where(IsCandidate).ToList();
         if (candidates.Count == 0) return FaxFailedRetryPlan.Empty;
 
+        // Replaced (superseded) failed entries still count as numbers
+        // already tried: A -> B -> A must not send A a second time.
+        var history = ledger.Where(IsHistory).ToList();
+
         var matches = new List<FaxFailedMatch>();
         foreach (var group in groups)
         {
@@ -86,12 +97,22 @@ public static class FaxFailedRetryPlanner
             if (matched.Count == 0) continue;
 
             var reportCanonical = Canonical(reportNumber);
-            var alreadyTried = matched.Any(e => TriedNumbers(e).Contains(reportCanonical));
-            matches.Add(new FaxFailedMatch(
-                group,
-                alreadyTried ? FaxFailedMatchKind.SameNumber : FaxFailedMatchKind.NewNumber,
-                reportNumber,
-                matched));
+            var tried = matched.Concat(history.Where(e => Matches(e, group, groupKeys)))
+                .Where(e => TriedNumbers(e).Contains(reportCanonical)).ToList();
+            // The live entry that was actually tried (if any) first, so the
+            // results row for a same-number group points at it.
+            matched = matched
+                .OrderByDescending(e => TriedNumbers(e).Contains(reportCanonical))
+                .ToList();
+            var kind =
+                tried.Count == 0 ? FaxFailedMatchKind.NewNumber
+                // The vendor took the fax and it failed at the destination
+                // (FaxId was assigned): the same number would just fail again.
+                : tried.Any(e => !string.IsNullOrEmpty(e.FaxId)) ? FaxFailedMatchKind.SameNumber
+                // A vendor/queue/network failure — never reached the
+                // destination: the old behaviour stands, re-import retries it.
+                : FaxFailedMatchKind.RetryNotReached;
+            matches.Add(new FaxFailedMatch(group, kind, reportNumber, matched));
         }
 
         return matches.Count == 0 ? FaxFailedRetryPlan.Empty : new FaxFailedRetryPlan(matches);
@@ -105,14 +126,32 @@ public static class FaxFailedRetryPlanner
         && (!e.NotFoundFailure || e.NeverConfirmed)
         && string.IsNullOrEmpty(e.SupersededByEntryId);
 
+    /// <summary>A final Failed entry already replaced by a later send.</summary>
+    private static bool IsHistory(FaxLedgerEntry e) =>
+        e.Status == FaxLedgerStatus.Failed
+        && (!e.NotFoundFailure || e.NeverConfirmed)
+        && !string.IsNullOrEmpty(e.SupersededByEntryId);
+
+    /// <summary>Converts an entry's per-row keys back to the (date,
+    /// vaccine, count) entries FaxFileLedger records — no patient data.</summary>
+    public static List<FaxSentDateEntry> ToSentEntries(IEnumerable<string> recordKeys) =>
+        recordKeys
+            .Select(k => k.Split('|', 2))
+            .Where(p => p.Length == 2)
+            .GroupBy(p => (p[0], p[1]))
+            .Select(g => new FaxSentDateEntry { AdministeredDate = g.Key.Item1, VaccineName = g.Key.Item2, Count = g.Count() })
+            .OrderBy(e => e.AdministeredDate).ThenBy(e => e.VaccineName)
+            .ToList();
+
     private static bool Matches(FaxLedgerEntry entry, PatientFaxGroup group, HashSet<string> groupKeys)
     {
         if (!string.Equals(entry.PatientInitials, group.PatientInitials, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.Equals((entry.PrescriberName ?? "").Trim(), (group.PrescriberName ?? "").Trim(),
                 StringComparison.OrdinalIgnoreCase)) return false;
-        // Entries written before RecordKeys existed match on initials +
-        // prescriber alone.
-        return entry.RecordKeys.Count == 0 || entry.RecordKeys.Any(groupKeys.Contains);
+        // Entries written before RecordKeys existed (empty) never match:
+        // initials + prescriber alone could block a different patient's or
+        // a later fax from ever being sent.
+        return entry.RecordKeys.Count > 0 && entry.RecordKeys.Any(groupKeys.Contains);
     }
 
     private static HashSet<string> TriedNumbers(FaxLedgerEntry e)
@@ -135,10 +174,11 @@ public sealed record FaxResendSummary(
     IReadOnlyList<string> DuplicateDetailLines,
     int FailedNewNumber,
     int FailedSameNumber,
-    IReadOnlyList<string> FailedDetailLines)
+    IReadOnlyList<string> FailedDetailLines,
+    int FailedRetryNotReached = 0)
 {
     public bool HasDuplicates => DuplicateRows > 0;
-    public bool HasFailedMatches => FailedNewNumber + FailedSameNumber > 0;
+    public bool HasFailedMatches => FailedNewNumber + FailedSameNumber + FailedRetryNotReached > 0;
 
     public static FaxResendSummary From(
         IReadOnlyList<FaxDuplicateMatch> duplicates, FaxFailedRetryPlan plan)
@@ -152,15 +192,18 @@ public sealed record FaxResendSummary(
             .Select(m =>
             {
                 var who = $"{m.Group.PatientInitials} — {m.Group.PrescriberName} — fax ending {FaxNumberNormalizer.Last4(m.ReportNumber)}";
-                return m.Kind == FaxFailedMatchKind.NewNumber
-                    ? $"{who}: failed before, will be resent to this new number"
-                    : $"{who}: failed before to this same number, stays failed (edit the number in the results to resend)";
+                return m.Kind switch
+                {
+                    FaxFailedMatchKind.NewNumber => $"{who}: failed before, will be resent to this new number",
+                    FaxFailedMatchKind.RetryNotReached => $"{who}: failed before reaching the destination (fax service error), will be retried",
+                    _ => $"{who}: failed at the destination before to this same number, stays failed (edit the number in the results to resend)",
+                };
             })
             .ToList();
 
         return new FaxResendSummary(
             duplicates.Sum(d => d.NewCount), duplicateLines,
-            plan.NewNumberCount, plan.SameNumberCount, failedLines);
+            plan.NewNumberCount, plan.SameNumberCount, failedLines, plan.RetryNotReachedCount);
     }
 
     /// <summary>Count-summary lines, e.g. "12 rows already faxed" /
@@ -177,10 +220,14 @@ public sealed record FaxResendSummary(
         {
             lines.Add($"{FailedNewNumber} failed fax{(FailedNewNumber == 1 ? "" : "es")} will be resent to new numbers");
         }
+        if (FailedRetryNotReached > 0)
+        {
+            lines.Add($"{FailedRetryNotReached} failed fax{(FailedRetryNotReached == 1 ? "" : "es")} will be retried (never reached the destination)");
+        }
         if (FailedSameNumber > 0)
         {
             lines.Add($"{FailedSameNumber} failed fax{(FailedSameNumber == 1 ? "" : "es")} " +
-                $"{(FailedSameNumber == 1 ? "has" : "have")} the same number and will stay failed");
+                $"{(FailedSameNumber == 1 ? "has" : "have")} the same number and failed at the destination, so will stay failed");
         }
         return lines;
     }
