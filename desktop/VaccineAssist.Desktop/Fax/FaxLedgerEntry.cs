@@ -80,4 +80,33 @@ public sealed class FaxLedgerEntry
     /// with Notifyre never listing the fax — Failed is final, but the fax
     /// may still have gone out, so Retry asks for confirmation first.</summary>
     public bool NeverConfirmed { get; set; }
+
+    /// <summary>The (date, vaccine) keys of the rows this fax covers, as
+    /// "yyyy-MM-dd|VACCINE" (FaxFailedRetryPlanner.KeyFor) — the same
+    /// non-patient key FaxDuplicateDetector uses. Lets a later re-upload
+    /// recognise "this group already failed" without storing anything
+    /// patient-identifying beyond the initials the entry already has.
+    /// Empty on entries written before this field existed.</summary>
+    public List<string> RecordKeys { get; set; } = new();
+
+    /// <summary>Audit trail of fax-number edits made on this (failed)
+    /// entry: old number, new number, when, Windows user. Oldest first.
+    /// Also doubles as the list of numbers already attempted.</summary>
+    public List<FaxNumberEdit> NumberEdits { get; set; } = new();
+
+    /// <summary>Set when a later run re-queued this group to a different
+    /// number — this entry stays Failed for history but is never retried
+    /// or auto-matched again.</summary>
+    public string? SupersededByEntryId { get; set; }
+}
+
+/// <summary>One edit of a failed fax's number (see FaxNumberEditor).
+/// Fax numbers aren't patient data, so the full numbers are stored, like
+/// FaxLedgerEntry.FaxNumber itself.</summary>
+public sealed class FaxNumberEdit
+{
+    public string OldFaxNumber { get; set; } = "";
+    public string NewFaxNumber { get; set; } = "";
+    public DateTime EditedAtUtc { get; set; }
+    public string EditedBy { get; set; } = "";
 }

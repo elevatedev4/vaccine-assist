@@ -142,6 +142,14 @@ public sealed class FaxSendCoordinator : ObservableObject
     /// confirm.</summary>
     public Func<IReadOnlyList<FaxDuplicateMatch>, FaxDuplicateChoice?>? ConfirmDuplicates { get; set; }
 
+    /// <summary>Will, HQ MSG#2116: "Don't show the details in the dialogue
+    /// that asks if you want to resend, just a count summary with a link
+    /// to view more details." Set by MainWindow; when set it replaces
+    /// ConfirmDuplicates and is shown whenever the file has already-sent
+    /// rows OR previously failed faxes (see FaxResendSummary). Same
+    /// return contract: null = cancelled.</summary>
+    public Func<FaxResendSummary, FaxDuplicateChoice?>? ConfirmResend { get; set; }
+
     /// <summary>Set by MainWindow (a real MessageBox): asked before
     /// retrying a fax Notifyre never confirmed ("Notifyre never confirmed
     /// this fax. Send it again?"). Left null = never retry such a row —
@@ -219,7 +227,21 @@ public sealed class FaxSendCoordinator : ObservableObject
         }
 
         var duplicateChoice = FaxDuplicateChoice.SendAll;
-        if (preview.Duplicates.Count > 0)
+        var resendSummary = preview.ResendSummary;
+        if (ConfirmResend is not null && (resendSummary.HasDuplicates || resendSummary.HasFailedMatches))
+        {
+            // Counts-only dialog (+ "View details" link) for already-sent
+            // rows and previously failed faxes.
+            var decision = ConfirmResend(resendSummary);
+            if (decision is null)
+            {
+                StatusMessage = null;
+                State = FaxSendState.FileChosen;
+                return;
+            }
+            duplicateChoice = decision.Value;
+        }
+        else if (preview.Duplicates.Count > 0)
         {
             var decision = ConfirmDuplicates?.Invoke(preview.Duplicates);
             if (decision is null)
@@ -266,6 +288,10 @@ public sealed class FaxSendCoordinator : ObservableObject
         }
 
         StatusMessage = $"{summary.Sent} sent, {summary.Failed} failed, {summary.SkippedNoFax} skipped (no prescriber fax)";
+        if (summary.FailedSameNumber > 0)
+        {
+            StatusMessage += $", {summary.FailedSameNumber} earlier failed fax{(summary.FailedSameNumber == 1 ? "" : "es")} left failed (same number)";
+        }
         State = FaxSendState.Done;
         OnPropertyChanged(nameof(SummaryLine));
         LoadHistory();
@@ -285,7 +311,33 @@ public sealed class FaxSendCoordinator : ObservableObject
             if (ConfirmRetryNeverConfirmed?.Invoke() != true) return;
         }
 
-        var succeeded = await _orchestrator.RetryFailedAsync(row.LedgerEntryId, _settings.Fax);
+        bool succeeded;
+        if (string.IsNullOrWhiteSpace(row.EditFaxNumber))
+        {
+            succeeded = await _orchestrator.RetryFailedAsync(row.LedgerEntryId, _settings.Fax);
+        }
+        else
+        {
+            // The row's fax-number box is editable: a changed number is
+            // validated + saved (with an audit record) then resent; an
+            // unchanged one is a plain retry.
+            var result = await _orchestrator.EditNumberAndRetryAsync(
+                row.LedgerEntryId, row.EditFaxNumber, Environment.UserName, _settings.Fax);
+            if (result.EditStatus == FaxNumberEditStatus.InvalidNumber)
+            {
+                StatusMessage = $"{result.Message} Nothing was sent for {row.PatientInitials}.";
+                return;
+            }
+
+            succeeded = result.Sent;
+            var saved = _ledger.Load().FirstOrDefault(e => e.Id == row.LedgerEntryId);
+            if (saved is not null)
+            {
+                row.FaxNumberLast4 = saved.FaxNumberLast4;
+                row.EditFaxNumber = FaxNumberNormalizer.ToDisplay(saved.FaxNumber);
+            }
+        }
+
         if (succeeded)
         {
             row.NeverConfirmed = false;
@@ -338,6 +390,7 @@ public sealed class FaxSendCoordinator : ObservableObject
 
             var newStatus = FaxRunRowSummary.StatusFor(entry);
             row.NeverConfirmed = entry.NeverConfirmed;
+            if (row.FaxNumberLast4 != entry.FaxNumberLast4) row.FaxNumberLast4 = entry.FaxNumberLast4;
             if (row.Status == newStatus && row.Error == entry.Error) continue;
 
             ApplyRowStatus(row, newStatus, entry.Error);

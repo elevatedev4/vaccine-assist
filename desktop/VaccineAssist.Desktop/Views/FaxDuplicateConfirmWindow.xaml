@@ -11,10 +11,15 @@
         administration dates, quantity on each date, and look for
         duplicates that way, then show an alert, allowing them to continue
         and potentially send duplicates, cancel altogether, or only send
-        non-duplicates." Shown by FaxSendCoordinator.ConfirmDuplicates
+        non-duplicates." Shown by FaxSendCoordinator.ConfirmResend
         (wired in MainWindow.xaml.cs) right before a send actually starts,
         whenever FaxRunOrchestrator.Preview found any (date, vaccine)
-        pairs already in FaxFileLedger.
+        pairs already in FaxFileLedger or any previously failed fax.
+
+        HQ MSG#2116 (Will, 2026-12): "Don't show the details in the dialogue
+        that asks if you want to resend, just a count summary with a link
+        to view more details." -> count lines only; the per-row detail is
+        behind the "View details" link (FaxResendDetailsWindow).
     -->
     <Grid Margin="20">
         <Grid.RowDefinitions>
@@ -27,11 +32,9 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="This file may include vaccines already faxed" FontWeight="Bold" FontSize="14" TextWrapping="Wrap"/>
+        <TextBlock Grid.Row="0" Text="{Binding Heading}" FontWeight="Bold" FontSize="14" TextWrapping="Wrap"/>
 
-        <TextBlock Grid.Row="2" Text="The following date/vaccine combinations already have a sent batch on file:" TextWrapping="Wrap"/>
-
-        <ItemsControl Grid.Row="4" ItemsSource="{Binding DuplicateLines}" MaxHeight="220">
+        <ItemsControl Grid.Row="2" ItemsSource="{Binding SummaryLines}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
                     <TextBlock Text="{Binding}" Margin="0,2,0,2" TextWrapping="Wrap"/>
@@ -39,10 +42,14 @@
             </ItemsControl.ItemTemplate>
         </ItemsControl>
 
+        <TextBlock Grid.Row="4">
+            <Hyperlink Click="ViewDetailsLink_OnClick">View details</Hyperlink>
+        </TextBlock>
+
         <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Cancel" Padding="10,4" Click="CancelButton_OnClick"/>
-            <Button Content="Send only new rows" Padding="10,4" Margin="8,0,0,0" FontWeight="Bold" Click="SendOnlyNewButton_OnClick"/>
-            <Button Content="Send all anyway" Padding="10,4" Margin="8,0,0,0" Click="SendAllButton_OnClick"/>
+            <Button x:Name="SendOnlyNewButton" Content="Send only new rows" Padding="10,4" Margin="8,0,0,0" FontWeight="Bold" Click="SendOnlyNewButton_OnClick"/>
+            <Button x:Name="SendAllButton" Content="Send all anyway" Padding="10,4" Margin="8,0,0,0" Click="SendAllButton_OnClick"/>
         </StackPanel>
     </Grid>
 </Window>

@@ -26,19 +26,51 @@ public sealed class FaxRunRowSummary : ObservableObject
     private string _status = "";
     private string? _error;
 
+    private string _faxNumberLast4 = "";
+    private string _editFaxNumber = "";
+
     public string PatientInitials { get; set; } = "";
     public string PrescriberName { get; set; } = "";
 
     /// <summary>Last 4 digits of the fax number this row was (or would
     /// have been) sent to — blank for a "Skipped (no prescriber fax)" row,
     /// since there is none (fax-report-layout brief, 2026-09-28).</summary>
-    public string FaxNumberLast4 { get; set; } = "";
+    public string FaxNumberLast4
+    {
+        get => _faxNumberLast4;
+        set => SetProperty(ref _faxNumberLast4, value);
+    }
+
+    /// <summary>The editable fax-number box on a Failed row (Will, HQ
+    /// MSG#2116: "need to be able to edit fax number"). Starts as the
+    /// number the fax was sent to; the coordinator saves a changed value
+    /// to the ledger entry and resends. In-memory only (never written to
+    /// runs\*.json).</summary>
+    [JsonIgnore]
+    public string EditFaxNumber
+    {
+        get => _editFaxNumber;
+        set => SetProperty(ref _editFaxNumber, value);
+    }
+
+    /// <summary>True while this row is a Failed fax whose number can be
+    /// edited (not a still-being-re-checked one, not a skipped row).</summary>
+    [JsonIgnore]
+    public bool CanEditNumber =>
+        !string.IsNullOrEmpty(LedgerEntryId)
+        && string.Equals(_status, nameof(FaxLedgerStatus.Failed), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>FaxLedgerStatus.ToString(), or FaxRunOrchestrator.SkippedNoFaxStatus.</summary>
     public string Status
     {
         get => _status;
-        set => SetProperty(ref _status, value);
+        set
+        {
+            if (SetProperty(ref _status, value))
+            {
+                OnPropertyChanged(nameof(CanEditNumber));
+            }
+        }
     }
 
     /// <summary>True for a Failed row whose fax Notifyre never confirmed
@@ -101,6 +133,11 @@ public sealed class FaxRunSummary
     /// FaxFileLedger — V-T65 R6, shown per-row as "Skipped — duplicate of
     /// &lt;date&gt; batch" (see FaxDuplicateDetector).</summary>
     public int SkippedAlreadySent { get; set; }
+
+    /// <summary>Groups whose earlier fax FAILED to the same number the new
+    /// report has — not auto-resent, left Failed (edit the number and
+    /// resend from the grid).</summary>
+    public int FailedSameNumber { get; set; }
 
     public List<FaxRunRowSummary> Rows { get; set; } = new();
 

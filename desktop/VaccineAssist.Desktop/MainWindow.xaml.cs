@@ -279,7 +279,7 @@ public partial class MainWindow : Window
         // them to continue and potentially send duplicates, cancel
         // altogether, or only send non-duplicates" — the coordinator can't
         // show a real WPF Window itself, so MainWindow supplies this.
-        _faxSendCoordinator.ConfirmDuplicates = ShowFaxDuplicateConfirmDialog;
+        _faxSendCoordinator.ConfirmResend = ShowFaxDuplicateConfirmDialog;
         // Topmost, task-modal, default No (VersionDialogs) — a possible
         // duplicate fax must never be one Enter away or hidden behind PioneerRx.
         _faxSendCoordinator.ConfirmRetryNeverConfirmed = () =>
@@ -1319,9 +1319,9 @@ public partial class MainWindow : Window
     /// currently frontmost — the tray-launched FaxSendWindow is always a
     /// child action from here) so it's centered sensibly instead of
     /// popping up unowned.</summary>
-    private FaxDuplicateChoice? ShowFaxDuplicateConfirmDialog(IReadOnlyList<FaxDuplicateMatch> duplicates)
+    private FaxDuplicateChoice? ShowFaxDuplicateConfirmDialog(FaxResendSummary summary)
     {
-        var dialog = new FaxDuplicateConfirmWindow(duplicates) { Owner = this };
+        var dialog = new FaxDuplicateConfirmWindow(summary) { Owner = this };
         dialog.ShowDialog();
         return dialog.Choice;
     }

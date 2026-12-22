@@ -88,10 +88,22 @@
                 <DataGridTextColumn Header="Fax (last 4)" Binding="{Binding FaxNumberLast4}" Width="*"/>
                 <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="*"/>
                 <DataGridTextColumn Header="Error" Binding="{Binding Error}" Width="3*"/>
+                <!-- HQ MSG#2116 (Will): "For failed faxes, need to be able to
+                     edit fax number." A Failed row's number is editable here;
+                     "Resend" validates it (10 digits), saves the change to the
+                     ledger entry (audit: old, new, when, user) and resends. -->
+                <DataGridTemplateColumn Header="Fax number (edit if failed)" Width="1.6*">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBox Text="{Binding EditFaxNumber, UpdateSourceTrigger=PropertyChanged}" Padding="2,1"
+                                     Visibility="{Binding CanEditNumber, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTemplateColumn Header="" Width="80">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <Button Content="Retry" Padding="6,1"
+                            <Button Content="Resend" Padding="6,1"
                                     Command="{Binding DataContext.RetryCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                     CommandParameter="{Binding}"/>
                         </DataTemplate>

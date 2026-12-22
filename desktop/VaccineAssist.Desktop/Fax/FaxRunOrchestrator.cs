@@ -9,7 +9,21 @@ namespace VaccineAssist.Desktop.Fax;
 /// parsed but NOT sent, plus which (date, vaccine) pairs already look
 /// sent per FaxFileLedger. FaxSendCoordinator calls this before RunAsync
 /// so it knows whether to show the duplicate-confirmation dialog.</summary>
-public sealed record FaxDuplicateCheckResult(ImportOutcome ImportOutcome, IReadOnlyList<FaxDuplicateMatch> Duplicates);
+public sealed record FaxDuplicateCheckResult(
+    ImportOutcome ImportOutcome,
+    IReadOnlyList<FaxDuplicateMatch> Duplicates,
+    FaxFailedRetryPlan? FailedRetry = null)
+{
+    /// <summary>Which groups in this file match a previously FAILED fax
+    /// (to a new number: will be resent; to the same number: stay failed).</summary>
+    public FaxFailedRetryPlan FailedRetryPlan => FailedRetry ?? FaxFailedRetryPlan.Empty;
+
+    /// <summary>The counts-only data behind the resend confirmation dialog.</summary>
+    public FaxResendSummary ResendSummary => FaxResendSummary.From(Duplicates, FailedRetryPlan);
+}
+
+/// <summary>Outcome of FaxRunOrchestrator.EditNumberAndRetryAsync.</summary>
+public sealed record FaxEditRetryResult(bool Sent, FaxNumberEditStatus EditStatus, string? Message);
 
 /// <summary>
 /// The whole "one daily run" pipeline (Will's brief): import -> build one
@@ -117,7 +131,9 @@ public sealed class FaxRunOrchestrator
         var importOutcome = _importer.ImportFile(reportFilePath, columnMap);
         var newEntries = FaxDuplicateDetector.Summarize(importOutcome.NewRecords);
         var duplicates = FaxDuplicateDetector.FindDuplicates(newEntries, _fileLedger.Load());
-        return new FaxDuplicateCheckResult(importOutcome, duplicates);
+        var failedRetry = FaxFailedRetryPlanner.Plan(
+            FaxGrouping.GroupByPatientAndPrescriber(importOutcome.NewRecords), _ledger.Load());
+        return new FaxDuplicateCheckResult(importOutcome, duplicates, failedRetry);
     }
 
     /// <summary>Runs the full pipeline once against ONE user-picked report
@@ -191,6 +207,8 @@ public sealed class FaxRunOrchestrator
         // Still being re-checked: Notifyre's list lags, the original fax may
         // have gone out — queuing again could double-send it.
         if (entry.NotFoundFailure) return false;
+        // A later run already re-queued this group to another number.
+        if (!string.IsNullOrEmpty(entry.SupersededByEntryId)) return false;
         if (string.IsNullOrWhiteSpace(entry.PdfPath) || !File.Exists(entry.PdfPath)) return false;
 
         var faxNumber = FaxNumberNormalizer.ToDialableOrNull(entry.FaxNumber);
@@ -235,6 +253,38 @@ public sealed class FaxRunOrchestrator
         return result.Success;
     }
 
+    /// <summary>Edit a FAILED fax's number and resend it to the new number
+    /// (Will, HQ MSG#2116: "For failed faxes, need to be able to edit fax
+    /// number"). The number is validated with FaxNumberNormalizer (10
+    /// digits, or 1 + 10); the edit (old number, new number, when, who) is
+    /// recorded on the ledger entry, then the normal RetryFailedAsync send
+    /// path runs. An unchanged number just retries. Nothing else is
+    /// updated: the report's own column was the only source of the number
+    /// (the prescriber-fax directory was removed in V-T65), so there is no
+    /// other record to correct.</summary>
+    public async Task<FaxEditRetryResult> EditNumberAndRetryAsync(
+        string ledgerEntryId, string? newNumberRaw, string editedBy, FaxSettings settings, CancellationToken ct = default)
+    {
+        var entries = _ledger.Load();
+        var entry = entries.FirstOrDefault(e => e.Id == ledgerEntryId);
+        var edit = FaxNumberEditor.TryEdit(entry, newNumberRaw, editedBy, DateTime.UtcNow);
+
+        switch (edit.Status)
+        {
+            case FaxNumberEditStatus.NotEditable:
+                return new FaxEditRetryResult(false, edit.Status, "This fax can't be edited right now.");
+            case FaxNumberEditStatus.InvalidNumber:
+                return new FaxEditRetryResult(false, edit.Status, "Enter a valid 10-digit fax number.");
+            case FaxNumberEditStatus.Edited:
+                _ledger.Save(entries);
+                AppFileLog.Log($"[FaxRunOrchestrator] {entry!.PatientInitials} fax number edited to ({entry.FaxNumberLast4}) by {editedBy}.");
+                break;
+        }
+
+        var sent = await RetryFailedAsync(ledgerEntryId, settings, ct);
+        return new FaxEditRetryResult(sent, edit.Status, sent ? null : "The fax didn't send — see the error on the row.");
+    }
+
     private async Task<FaxRunSummary> RunCoreAsync(
         string reportFilePath, FaxSettings settings, FaxDuplicateChoice duplicateChoice, CancellationToken ct)
     {
@@ -275,7 +325,17 @@ public sealed class FaxRunOrchestrator
             recordsSkippedAsDuplicate = new List<ImmunizationRecord>();
         }
 
-        var groups = FaxGrouping.GroupByPatientAndPrescriber(recordsToSend);
+        var allGroups = FaxGrouping.GroupByPatientAndPrescriber(recordsToSend);
+
+        // Failed-fax re-upload rule: a group whose earlier fax FAILED is
+        // re-sent only if the report's number differs from every number
+        // already tried; the same number is left failed (not auto-resent).
+        // Always decided here from the CURRENT ledger, whatever the
+        // duplicate dialog showed, so a stale Preview can't cause a send.
+        var failedPlan = FaxFailedRetryPlanner.Plan(allGroups, _ledger.Load());
+        var groups = allGroups
+            .Where(g => failedPlan.Find(g)?.Kind != FaxFailedMatchKind.SameNumber)
+            .ToList();
 
         var summary = new FaxRunSummary
         {
@@ -324,6 +384,26 @@ public sealed class FaxRunOrchestrator
 
         var ledgerEntries = _ledger.Load();
         var thisRunEntryIds = new HashSet<string>();
+
+        // Same-number failed groups: not re-sent, shown as Failed rows
+        // pointing at the existing failed entry so its number can be
+        // edited and resent from the results grid.
+        foreach (var match in failedPlan.Matches.Where(m => m.Kind == FaxFailedMatchKind.SameNumber))
+        {
+            var existing = ledgerEntries.FirstOrDefault(e => e.Id == match.Entries[0].Id) ?? match.Entries[0];
+            summary.FailedSameNumber++;
+            summary.Rows.Add(new FaxRunRowSummary
+            {
+                PatientInitials = existing.PatientInitials,
+                PrescriberName = existing.PrescriberName ?? "(unknown prescriber)",
+                FaxNumberLast4 = existing.FaxNumberLast4,
+                EditFaxNumber = FaxNumberNormalizer.ToDisplay(existing.FaxNumber),
+                Status = FaxRunRowSummary.StatusFor(existing),
+                Error = existing.Error,
+                LedgerEntryId = existing.Id,
+                NeverConfirmed = existing.NeverConfirmed,
+            });
+        }
         var outboxDir = Path.Combine(_faxRootDir, "outbox", runDate.ToString("yyyyMMdd"));
 
         // V-T65 R6: rows actually sent successfully THIS run — recorded to
@@ -373,8 +453,22 @@ public sealed class FaxRunOrchestrator
                 FaxNumberLast4 = FaxNumberNormalizer.Last4(resolvedFax),
                 QueuedAtUtc = DateTime.UtcNow,
                 Status = FaxLedgerStatus.Queued,
+                RecordKeys = group.Records.Select(FaxFailedRetryPlanner.KeyFor).Distinct().ToList(),
             };
             thisRunEntryIds.Add(entry.Id);
+
+            // This group failed before to a different number: the new send
+            // replaces those entries (they stay Failed for history but are
+            // never retried or matched again).
+            var priorFailed = failedPlan.Find(group);
+            if (priorFailed is not null)
+            {
+                foreach (var old in priorFailed.Entries)
+                {
+                    var live = ledgerEntries.FirstOrDefault(e => e.Id == old.Id);
+                    if (live is not null) live.SupersededByEntryId = entry.Id;
+                }
+            }
 
             byte[] pdfBytes;
             try
@@ -465,6 +559,7 @@ public sealed class FaxRunOrchestrator
                 PatientInitials = entry.PatientInitials,
                 PrescriberName = entry.PrescriberName ?? "(unknown prescriber)",
                 FaxNumberLast4 = entry.FaxNumberLast4,
+                EditFaxNumber = FaxNumberNormalizer.ToDisplay(entry.FaxNumber),
                 Status = FaxRunRowSummary.StatusFor(entry),
                 Error = entry.Error,
                 LedgerEntryId = entry.Id,
