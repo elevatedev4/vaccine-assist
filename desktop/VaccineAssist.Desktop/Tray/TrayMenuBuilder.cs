@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using VaccineAssist.Desktop.Help;
 using VaccineAssist.Desktop.Navigation;
 
 namespace VaccineAssist.Desktop.Tray;
@@ -26,6 +27,9 @@ public enum TrayMenuAction
 
     /// <summary>The "Version" submenu (Stable + testing versions) — TrayIconController builds its children from Versioning/VersionMenuBuilder.</summary>
     Version,
+
+    /// <summary>"Help (Ctrl+?)" (Will, 2026-12-22) — opens the help window, same as the hotkey.</summary>
+    Help,
 }
 
 /// <summary>
@@ -115,6 +119,8 @@ public static class TrayMenuBuilder
         // Version control (Will, 2026-10-18): Stable is the default every
         // normal start; testing versions are only ever picked from here.
         items.Add(new TrayMenuItemDescriptor("Version", true, TrayMenuAction.Version, null, false));
+        // Help (Will, 2026-12-22, MSG#2126): the Ctrl+/ help window, shown to users as Ctrl+?.
+        items.Add(new TrayMenuItemDescriptor(HelpHotkey.MenuText, true, TrayMenuAction.Help, null, false));
         items.Add(Separator);
         items.Add(new TrayMenuItemDescriptor("Sign out", true, TrayMenuAction.SignOut, null, false));
         items.Add(new TrayMenuItemDescriptor("Exit", true, TrayMenuAction.Exit, null, false));

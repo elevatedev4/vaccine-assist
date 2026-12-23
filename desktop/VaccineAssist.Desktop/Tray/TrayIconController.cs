@@ -65,6 +65,9 @@ public sealed class TrayIconController : IDisposable
     /// <summary>"Barcode check" tray row — opens the scan-and-check window.</summary>
     public event EventHandler? BarcodeCheckRequested;
 
+    /// <summary>"Help (Ctrl+?)" tray row — opens the help window.</summary>
+    public event EventHandler? HelpRequested;
+
     /// <summary>Raised with the cloud route to navigate to (e.g. "/lots") when a Navigate row is clicked.</summary>
     public event EventHandler<string>? NavigationRequested;
 
@@ -360,6 +363,9 @@ public sealed class TrayIconController : IDisposable
                 break;
             case TrayMenuAction.Version:
                 break; // submenu parent — its rows raise VersionSwitchRequested
+            case TrayMenuAction.Help:
+                HelpRequested?.Invoke(this, EventArgs.Empty);
+                break;
             case TrayMenuAction.Separator:
                 break; // never wired to a Click handler
         }

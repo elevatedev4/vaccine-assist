@@ -1,0 +1,85 @@
+<Window x:Class="VaccineAssist.Desktop.Views.HelpWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="1700" Height="560"
+        Topmost="True"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="HelpWindow_OnPreviewKeyDown">
+    <!--
+        Help dashboard (Will, 2026-12-22, MSG#2126). Opened with Ctrl+/ (shown
+        to users as Ctrl+?) or the tray row "Help (Ctrl+?)". Five columns, one
+        per HelpSections entry in Help/HelpShortcuts.cs; each line is the
+        label on the left and the key in a key-cap on the right. The columns
+        keep a minimum width and the whole page sits in a ScrollViewer, so a
+        small screen scrolls instead of squeezing the text. Title and header
+        text come from Help/HelpHotkey.cs.
+
+        No Owner: reached straight from a global hotkey while MainWindow is
+        usually hidden to the tray (same reasoning as MacroCodesWindow).
+    -->
+    <Window.Resources>
+        <Style x:Key="KeyCapBorder" TargetType="Border">
+            <Setter Property="Background" Value="#F5F5F5"/>
+            <Setter Property="BorderBrush" Value="#B5B5B5"/>
+            <Setter Property="BorderThickness" Value="1,1,1,2"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="Margin" Value="12,0,0,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <DataTemplate x:Key="HelpEntryTemplate">
+            <Grid Margin="0,0,0,7">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LabelText" Grid.Column="0" Text="{Binding Label}" FontSize="14"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <Border x:Name="KeyCap" Grid.Column="1" Style="{StaticResource KeyCapBorder}">
+                    <TextBlock Text="{Binding Key}" FontSize="13" FontWeight="SemiBold"
+                               FontFamily="Consolas" Foreground="#222222"/>
+                </Border>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsSubHeading}" Value="True">
+                    <Setter TargetName="KeyCap" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="LabelText" Property="FontWeight" Value="Bold"/>
+                    <Setter TargetName="LabelText" Property="Foreground" Value="#1F4E79"/>
+                    <Setter TargetName="LabelText" Property="Margin" Value="0,10,0,2"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate x:Key="HelpSectionTemplate">
+            <StackPanel MinWidth="290" Margin="0,0,24,0">
+                <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="Bold" Foreground="#1F4E79"/>
+                <Border BorderBrush="#1F4E79" BorderThickness="0,0,0,2" Margin="0,4,0,10"/>
+                <ItemsControl ItemsSource="{Binding Entries}" ItemTemplate="{StaticResource HelpEntryTemplate}"/>
+            </StackPanel>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid Margin="20,16,20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock x:Name="HeaderText" FontSize="22" FontWeight="Bold"/>
+            <TextBlock x:Name="HintText" Foreground="DarkSlateGray" Margin="0,2,0,0"/>
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+            <ItemsControl x:Name="SectionsList" ItemTemplate="{StaticResource HelpSectionTemplate}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Rows="1"/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </ScrollViewer>
+    </Grid>
+</Window>

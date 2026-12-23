@@ -81,6 +81,11 @@ public sealed class GlobalHotKey : IDisposable
     /// other.</summary>
     public const uint VK_NUMPAD2 = 0x62;
 
+    /// <summary>VK_OEM_2 — the "/?" key on a US keyboard. Used for Ctrl+/
+    /// (shown to users as Ctrl+?), the help window hotkey (Will, 2026-12-22,
+    /// MSG#2126). Distinct from every other VK_* constant above.</summary>
+    public const uint VK_OEM_2 = 0xBF;
+
     private readonly Window _window;
     private readonly int _id;
     private readonly uint _vk;

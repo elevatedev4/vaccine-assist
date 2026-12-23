@@ -11,6 +11,7 @@ using VaccineAssist.Desktop.BarcodeCheck;
 using VaccineAssist.Desktop.Common;
 using VaccineAssist.Desktop.Fax;
 using VaccineAssist.Desktop.FluPreference;
+using VaccineAssist.Desktop.Help;
 using VaccineAssist.Desktop.Hotkeys;
 using VaccineAssist.Desktop.Logging;
 using VaccineAssist.Desktop.Models;
@@ -121,6 +122,13 @@ public partial class MainWindow : Window
     /// <summary>At most one Barcode check window at a time (Will,
     /// 2026-11-18) — re-activate-not-stack, like the fax windows above.</summary>
     private BarcodeCheckWindow? _openBarcodeCheckWindow;
+
+    /// <summary>At most one Help window at a time (Will, 2026-12-22,
+    /// MSG#2126). Ctrl+/ toggles it; the tray row opens or re-activates it.</summary>
+    private HelpWindow? _openHelpWindow;
+
+    /// <summary>The Ctrl+/ help hotkey (shown as Ctrl+?). Null/unregistered is fine: the tray row still works.</summary>
+    private GlobalHotKey? _helpHotKey;
 
     /// <summary>
     /// BUG FIX (Will, 2026-09-14): null when TrayIconController's
@@ -254,6 +262,9 @@ public partial class MainWindow : Window
     /// <summary>Process-unique id for the Ctrl+Keypad 2 age-macro hotkey's RegisterHotKey call (originally Ctrl+Keypad 4 — re-keyed 2026-09-25 round 2) — must differ from DataEntryHotKeyId/MacroCodesHotKeyId (the only other ids this process registers).</summary>
     private const int AgeMacroHotKeyId = 3;
 
+    /// <summary>Process-unique id for the Ctrl+/ help hotkey (shown to users as Ctrl+?) — must differ from the three ids above.</summary>
+    private const int HelpHotKeyId = 4;
+
     /// <param name="cloudPageView">
     /// A freshly-constructed, NOT-yet-initialized CloudPageView (see its
     /// autoInitializeOnLoad: false constructor argument) — App.xaml.cs's
@@ -370,6 +381,7 @@ public partial class MainWindow : Window
             trayIconController.FaxImportFileRequested += (_, _) => ShowFaxSendWindow();
             trayIconController.VersionSwitchRequested += (_, versionRef) => SwitchVersion(versionRef);
             trayIconController.BarcodeCheckRequested += (_, _) => ShowBarcodeCheckWindow();
+            trayIconController.HelpRequested += (_, _) => ShowHelpWindow(toggle: false);
             // V-T65 R5 (Will, verbatim: "allow the app to work from the
             // background to send faxes ... make sure the status is
             // displayed correctly") — tray tooltip reflects the
@@ -542,6 +554,21 @@ public partial class MainWindow : Window
                 "Vaccine Assist",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
+        }
+
+        // 2026-12-22 (Will, MSG#2126): Ctrl+/ (shown as Ctrl+?) toggles the
+        // Help window. Unlike the hotkeys above, a failed registration is
+        // only logged (no MessageBox): the tray row "Help (Ctrl+?)" still
+        // opens it, and nothing here may ever stop the app starting.
+        try
+        {
+            _helpHotKey = new GlobalHotKey(this, HelpHotKeyId, GlobalHotKey.VK_OEM_2);
+            _helpHotKey.Pressed += (_, _) => ToggleHelpWindow();
+            HelpHotkey.TryRegister(_helpHotKey.Register, AppFileLog.Log);
+        }
+        catch (Exception ex)
+        {
+            AppFileLog.LogException("MainWindow.HelpHotKey", ex);
         }
     }
 
@@ -719,6 +746,9 @@ public partial class MainWindow : Window
         _ageMacroHotKey?.Dispose();
         _ageMacroHotKey = null;
 
+        _helpHotKey?.Dispose();
+        _helpHotKey = null;
+
         _trayIconController?.Dispose();
         _pioneerOverlayController?.Dispose();
         _faxRunScheduler.Dispose();
@@ -731,6 +761,9 @@ public partial class MainWindow : Window
 
         _openBarcodeCheckWindow?.Close();
         _openBarcodeCheckWindow = null;
+
+        _openHelpWindow?.Close();
+        _openHelpWindow = null;
 
         // Covers both exit paths: MainWindow closing directly (chrome/
         // Alt+F4, or the tray's Exit — both only reach here now via
@@ -1718,6 +1751,51 @@ public partial class MainWindow : Window
         {
             AppFileLog.LogException("MainWindow.ShowBarcodeCheckWindow", ex);
             _openBarcodeCheckWindow = null;
+        }
+    }
+
+    /// <summary>Ctrl+/ pressed: close the Help window if it is open, else open it.</summary>
+    private void ToggleHelpWindow() => ShowHelpWindow(toggle: true);
+
+    /// <summary>
+    /// Help window (Will, 2026-12-22, MSG#2126). Only one at a time: with
+    /// <paramref name="toggle"/> (the hotkey) an open window is closed; without
+    /// it (the tray row) an open window is brought to the front. A failure is
+    /// logged and swallowed so it can never take the app down.
+    /// </summary>
+    private void ShowHelpWindow(bool toggle)
+    {
+        try
+        {
+            if (_openHelpWindow is not null)
+            {
+                if (toggle)
+                {
+                    _openHelpWindow.Close();
+                }
+                else
+                {
+                    _openHelpWindow.Activate();
+                }
+                return;
+            }
+
+            var window = new HelpWindow();
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_openHelpWindow, window))
+                {
+                    _openHelpWindow = null;
+                }
+            };
+            _openHelpWindow = window;
+            window.Show();
+            window.Activate();
+        }
+        catch (Exception ex)
+        {
+            AppFileLog.LogException("MainWindow.ShowHelpWindow", ex);
+            _openHelpWindow = null;
         }
     }
 
