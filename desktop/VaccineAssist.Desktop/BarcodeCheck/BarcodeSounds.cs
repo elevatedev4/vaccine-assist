@@ -12,8 +12,8 @@ public interface IBarcodeSoundPlayer
     /// <summary>Short, low error buzz. Must return immediately.</summary>
     void PlayNotFound();
 
-    /// <summary>The "found the bag you're looking for" sound: the error
-    /// buzz three times back to back (about 3x as long). Must return
+    /// <summary>The "this is the bag you're looking for" sound: a rising
+    /// three-note arpeggio played twice (about 1.2 s). Must return
     /// immediately.</summary>
     void PlayLookingForBag();
 }
@@ -32,18 +32,20 @@ public static class BarcodeToneWav
     public static byte[] BuildError() =>
         Build(new[] { (160.0, 0.28, true) }, amplitude: 0.45);
 
-    /// <summary>The error buzz three times in a row with a short gap
-    /// between, about 0.92 s (a bit over 3x the not-found sound). One WAV,
-    /// because starting a second SoundPlayer sound stops the first.</summary>
+    /// <summary>The "this is the bag you're looking for" sound: a bright
+    /// rising three-note arpeggio (C6, E6, G6) played twice, about 1.2 s.
+    /// Clearly unlike the two-note found chime and the low not-found buzz.
+    /// One WAV, because starting a second SoundPlayer sound stops the
+    /// first.</summary>
     public static byte[] BuildLookingFor() =>
         Build(
             new[]
             {
-                (160.0, 0.28, true), (0.0, 0.04, false),
-                (160.0, 0.28, true), (0.0, 0.04, false),
-                (160.0, 0.28, true),
+                (1046.5, 0.19, false), (1318.5, 0.19, false), (1568.0, 0.19, false),
+                (0.0, 0.06, false),
+                (1046.5, 0.19, false), (1318.5, 0.19, false), (1568.0, 0.19, false),
             },
-            amplitude: 0.45);
+            amplitude: 0.5);
 
     internal static byte[] Build(IReadOnlyList<(double Frequency, double Seconds, bool Square)> notes, double amplitude)
     {

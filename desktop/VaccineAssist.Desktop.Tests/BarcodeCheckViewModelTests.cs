@@ -74,6 +74,44 @@ public class BarcodeCheckViewModelTests
     }
 
     [Fact]
+    public async Task OrdinaryScansHaveNoExtraLine()
+    {
+        var (vm, _) = await LoadedAsync("1000000001\n");
+
+        vm.Scan("1000000001");
+        Assert.Equal("", vm.ResultNote);
+        Assert.False(vm.HasResultNote);
+
+        vm.Scan("1000000009");
+        Assert.Equal("", vm.ResultNote);
+        Assert.False(vm.HasResultNote);
+    }
+
+    [Fact]
+    public async Task ThisBagPlaysUniqueSoundAndShowsNote()
+    {
+        var (vm, sounds) = await LoadedAsync("1000000001\n1000000002\n");
+        vm.LookingForText = "1000000002";
+
+        Assert.Equal(BarcodeScanOutcome.LookingFor, vm.Scan("1000000002"));
+        Assert.Equal("THIS BAG", vm.ResultTitle);
+        Assert.Equal("The bag you're looking for", vm.ResultNote);
+        Assert.Equal(new[] { "lookingfor" }, sounds.Played);
+    }
+
+    [Fact]
+    public async Task LookedForBagMissingFromFileShowsNotFoundPlusSecondLine()
+    {
+        var (vm, sounds) = await LoadedAsync("1000000001\n");
+        vm.LookingForText = "1000000009";
+
+        Assert.Equal(BarcodeScanOutcome.NotFound, vm.Scan("1000000009"));
+        Assert.Equal("NOT FOUND", vm.ResultTitle);
+        Assert.Equal("This is a bag you're looking for, but it isn't on the list", vm.ResultNote);
+        Assert.Equal(new[] { "notfound" }, sounds.Played);
+    }
+
+    [Fact]
     public async Task EmptyScanDoesNothing()
     {
         var (vm, sounds) = await LoadedAsync("1000000001\n");

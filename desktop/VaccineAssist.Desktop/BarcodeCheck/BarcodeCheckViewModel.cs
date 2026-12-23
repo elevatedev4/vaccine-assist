@@ -12,7 +12,9 @@ public enum BarcodeScanOutcome
     NotFound,
 
     /// <summary>The scan is one of the "looking for a particular bag"
-    /// barcodes; takes priority over Found/NotFound.</summary>
+    /// barcodes AND is in the loaded file (a ready bag); takes priority
+    /// over Found. A looking-for barcode that is not in the file is
+    /// NotFound (with ResultNote explaining).</summary>
     LookingFor,
 }
 
@@ -41,6 +43,7 @@ public sealed class BarcodeCheckViewModel : ObservableObject
     private string _message = "";
     private BarcodeScanOutcome _lastOutcome = BarcodeScanOutcome.None;
     private string _lastScanned = "";
+    private bool _lastWasLookingForNotListed;
 
     public BarcodeCheckViewModel(IBarcodeSoundPlayer sounds)
     {
@@ -85,14 +88,14 @@ public sealed class BarcodeCheckViewModel : ObservableObject
             if (SetProperty(ref _lookingForText, text))
             {
                 _lookingFor.Set(text);
-                OnPropertyChanged(nameof(CanScan));
             }
         }
     }
 
-    /// <summary>True when scans can be checked: a list is loaded, or at
-    /// least one "looking for" barcode is entered (that needs no file).</summary>
-    public bool CanScan => _hasList || !_lookingFor.IsEmpty;
+    /// <summary>True when scans can be checked: a list is loaded (as on
+    /// stable). A looking-for barcode only means something against the
+    /// file, because the file is the bags in the ready status.</summary>
+    public bool CanScan => _hasList;
 
     /// <summary>A plain-language problem or warning for the pharmacist
     /// (bad file, nothing found, skipped scientific-notation cells).</summary>
@@ -119,17 +122,34 @@ public sealed class BarcodeCheckViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(ResultTitle));
             }
+
+            // The note also depends on the not-listed flag, so always refresh.
+            OnPropertyChanged(nameof(ResultNote));
+            OnPropertyChanged(nameof(HasResultNote));
         }
     }
 
-    /// <summary>"FOUND" / "NOT FOUND" / "Found the bag you're looking for" / empty.</summary>
+    /// <summary>"FOUND" / "NOT FOUND" / "THIS BAG" / empty.</summary>
     public string ResultTitle => _lastOutcome switch
     {
         BarcodeScanOutcome.Found => "FOUND",
         BarcodeScanOutcome.NotFound => "NOT FOUND",
-        BarcodeScanOutcome.LookingFor => "Found the bag you're looking for",
+        BarcodeScanOutcome.LookingFor => "THIS BAG",
         _ => "",
     };
+
+    /// <summary>The line under the title: "The bag you're looking for" for
+    /// a match, a "not on the list" explanation when a looking-for barcode
+    /// was scanned but is not in the loaded file, otherwise empty.</summary>
+    public string ResultNote => _lastOutcome switch
+    {
+        BarcodeScanOutcome.LookingFor => "The bag you're looking for",
+        BarcodeScanOutcome.NotFound when _lastWasLookingForNotListed =>
+            "This is a bag you're looking for, but it isn't on the list",
+        _ => "",
+    };
+
+    public bool HasResultNote => ResultNote.Length > 0;
 
     /// <summary>The number from the last scan, shown under the result.</summary>
     public string LastScanned
@@ -210,27 +230,25 @@ public sealed class BarcodeCheckViewModel : ObservableObject
 
         var shown = text.Length > MaxDisplayedScanLength ? text[..MaxDisplayedScanLength] + "…" : text;
 
-        // A "looking for" barcode wins over the normal result, with or
-        // without a list loaded.
-        if (_lookingFor.Contains(text))
+        var found = _matcher.Contains(text);
+        var wanted = _lookingFor.Contains(text);
+
+        LastScanned = shown;
+
+        if (found && wanted)
         {
-            LastScanned = shown;
+            // A ready bag that is one of the bags being looked for: wins
+            // over plain FOUND.
+            _lastWasLookingForNotListed = false;
             LastOutcome = BarcodeScanOutcome.LookingFor;
             PlaySound(_sounds.PlayLookingForBag);
             return _lastOutcome;
         }
 
-        if (!_hasList)
-        {
-            // Only "looking for" barcodes are set and this is not one of
-            // them: nothing to report, and no stale highlight left up.
-            LastScanned = "";
-            LastOutcome = BarcodeScanOutcome.None;
-            return BarcodeScanOutcome.None;
-        }
-
-        var found = _matcher.Contains(text);
-        LastScanned = shown;
+        // Everything else is exactly stable's FOUND / NOT FOUND. A wanted
+        // barcode that is not in the file is NOT FOUND with an extra line
+        // and the normal buzz.
+        _lastWasLookingForNotListed = wanted && !found;
         LastOutcome = found ? BarcodeScanOutcome.Found : BarcodeScanOutcome.NotFound;
         PlaySound(found ? _sounds.PlayFound : _sounds.PlayNotFound);
 
@@ -267,6 +285,7 @@ public sealed class BarcodeCheckViewModel : ObservableObject
         FileName = "";
         Message = "";
         LastScanned = "";
+        _lastWasLookingForNotListed = false;
         LastOutcome = BarcodeScanOutcome.None;
         HasList = false;
         OnPropertyChanged(nameof(LoadedSummary));

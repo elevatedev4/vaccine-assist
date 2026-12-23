@@ -29,20 +29,30 @@
 
         <TextBlock Grid.Row="0" Text="Barcode check" FontSize="18" FontWeight="Bold"/>
 
-        <!-- File chooser -->
-        <Grid Grid.Row="2">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="12"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
-            <Button x:Name="ChooseFileButton" Grid.Column="0" Content="Choose file…" Padding="14,6"
-                    Click="ChooseFileButton_OnClick"/>
-            <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                <TextBlock Text="{Binding LoadedSummary}" Foreground="DarkSlateGray"/>
-            </StackPanel>
-        </Grid>
+        <!-- File step: file chooser, then the looking-for field directly under it -->
+        <StackPanel Grid.Row="2">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="ChooseFileButton" Grid.Column="0" Content="Choose file…" Padding="14,6"
+                        Click="ChooseFileButton_OnClick"/>
+                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding LoadedSummary}" Foreground="DarkSlateGray"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Will, 2026-12-10 (HQ MSG#1855) + 2026-12-22 (MSG#2125): barcodes of
+                 bags to find among the ready bags in the file, comma separated -->
+            <TextBlock Text="Looking for a particular bag? Enter barcode(s) here separated by comma"
+                       Foreground="DarkSlateGray" TextWrapping="Wrap" Margin="0,12,0,4"/>
+            <TextBox x:Name="LookingForBox" FontSize="16" Padding="6,4"
+                     Text="{Binding LookingForText, UpdateSourceTrigger=PropertyChanged}"
+                     PreviewKeyDown="LookingForBox_OnPreviewKeyDown"/>
+        </StackPanel>
 
         <TextBlock Grid.Row="3" Text="{Binding Message}" Foreground="#B00020" TextWrapping="Wrap" Margin="0,8,0,0">
             <TextBlock.Style>
@@ -63,13 +73,6 @@
             <TextBox x:Name="ScanBox" FontSize="28" Padding="8,6"
                      IsEnabled="{Binding CanScan}"
                      PreviewKeyDown="ScanBox_OnPreviewKeyDown"/>
-
-            <!-- Will, 2026-12-10 (HQ MSG#1855): barcodes to listen for, comma separated -->
-            <TextBlock Text="Looking for a particular bag? Enter barcode(s) here separated by comma"
-                       Foreground="DarkSlateGray" TextWrapping="Wrap" Margin="0,12,0,4"/>
-            <TextBox x:Name="LookingForBox" FontSize="16" Padding="6,4"
-                     Text="{Binding LookingForText, UpdateSourceTrigger=PropertyChanged}"
-                     PreviewKeyDown="LookingForBox_OnPreviewKeyDown"/>
         </StackPanel>
 
         <!-- Last result, big -->
@@ -109,7 +112,21 @@
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding LastOutcome}" Value="LookingFor">
                                     <Setter Property="Foreground" Value="#7A4500"/>
-                                    <Setter Property="FontSize" Value="36"/>
+                                    <Setter Property="FontSize" Value="64"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Text="{Binding ResultNote}" FontSize="18" FontWeight="SemiBold"
+                           HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"
+                           Foreground="#333333" Margin="12,2,12,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding HasResultNote}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
